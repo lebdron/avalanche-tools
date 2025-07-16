@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"flag"
 	"fmt"
 	"io"
 	"math/big"
@@ -87,15 +88,24 @@ func NewCertAndKeyBytes(rand io.Reader) ([]byte, []byte, error) {
 }
 
 func main() {
+	genesisNodes := flag.Int("genesis-nodes", 0, "Number of initial nodes to include in genesis. 0 or negative means all nodes.")
+	flag.Parse()
+
+	args := flag.Args()
+	if len(args) != 3 {
+		fmt.Printf("Usage: %s [-genesis-nodes N] <netroot> <nodefile> <keyfile>\n", os.Args[0])
+		os.Exit(1)
+	}
+
 	fmt.Printf("Start generator, args %v\n", os.Args)
-	netroot := os.Args[1]
-	nodefile, err := os.Open(os.Args[2])
+	netroot := args[0]
+	nodefile, err := os.Open(args[1])
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
 	defer nodefile.Close()
-	keyfile, err := os.Open(os.Args[3])
+	keyfile, err := os.Open(args[2])
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
@@ -193,7 +203,19 @@ func main() {
 		})
 	}
 
-	genesisBytes, err := utils.GenerateGenesis(networkID, nodesKeys)
+	genesisNodeKeys := nodesKeys
+	if *genesisNodes > 0 {
+		if *genesisNodes > len(nodesKeys) {
+			fmt.Printf("Warning: --genesis-nodes value %d is greater than the total number of nodes %d. Using all %d nodes for genesis.\n", *genesisNodes, len(nodesKeys), len(nodesKeys))
+		} else {
+			fmt.Printf("Slicing nodes for genesis: using first %d of %d total nodes\n", *genesisNodes, len(nodesKeys))
+			genesisNodeKeys = nodesKeys[:*genesisNodes]
+		}
+	} else {
+		fmt.Printf("Using all %d nodes for genesis\n", len(nodesKeys))
+	}
+
+	genesisBytes, err := utils.GenerateGenesis(networkID, genesisNodeKeys)
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
