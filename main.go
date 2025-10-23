@@ -6,11 +6,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"math/rand"
 	"os"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/ava-labs/avalanche-network-runner/network"
 	"github.com/ava-labs/avalanche-network-runner/utils"
+	"github.com/ava-labs/avalanchego/chains"
 	"github.com/ava-labs/avalanchego/genesis"
 	"github.com/ava-labs/avalanchego/ids"
 	"github.com/ava-labs/avalanchego/utils/constants"
@@ -80,19 +83,37 @@ func NewCertAndKeyBytes(rand io.Reader) ([]byte, []byte, error) {
 	return certBuff.Bytes(), keyBuff.Bytes(), nil
 }
 
-func main() {
-	fmt.Printf("Start generator, args %v\n", os.Args)
+func run() error {
+	log.Printf("Start generator, args %v\n", os.Args)
+
+	cConfig := CConfig{
+		LogLevel: "trace",
+	}
+	cConfigJson, err := json.Marshal(cConfig)
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(cConfigJson))
+	fullConfigs := map[string]chains.ChainConfig{
+		"C": {Config: cConfigJson},
+	}
+	jsonMaps, err := json.Marshal(fullConfigs)
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(jsonMaps))
+	encodedFileContent := base64.StdEncoding.EncodeToString(jsonMaps)
+	fmt.Println(encodedFileContent)
+
 	netroot := os.Args[1]
 	nodefile, err := os.Open(os.Args[2])
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		return err
 	}
 	defer nodefile.Close()
 	keyfile, err := os.Open(os.Args[3])
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		return err
 	}
 	defer keyfile.Close()
 
@@ -102,9 +123,6 @@ func main() {
 		NetworkId: fmt.Sprintf("network-%d", networkID),
 		// LogLevel:  "debug",
 	}
-	cConfig := CConfig{
-		// LogLevel: "trace",
-	}
 
 	rand := rand.New(rand.NewSource(0))
 	genesisVdrs := make([]ids.NodeID, 0)
@@ -113,30 +131,26 @@ func main() {
 		tokens := strings.Split(scanner.Text(), ":")
 		crt, key, err := NewCertAndKeyBytes(rand)
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 		nodeID, err := utils.ToNodeID(key, crt)
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 		genesisVdrs = append(genesisVdrs, nodeID)
-		fmt.Printf("Processing node %v %v\n", tokens, nodeID)
+		log.Printf("Processing node %v %v\n", tokens, nodeID)
 
 		config := baseConfig
 		config.PublicIp = tokens[0]
 		config.HttpHost = "0.0.0.0"
 		httpPort, err := strconv.Atoi(tokens[1])
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 		config.HttpPort = uint(httpPort)
 		stakingPort, err := strconv.Atoi(tokens[2])
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 		config.StakingPort = uint(stakingPort)
 		config.StakingTlsCertFileContent = crt
@@ -159,13 +173,11 @@ func main() {
 		tokens := strings.Split(scanner.Text(), ":")
 		addr, err := hex.DecodeString(tokens[0])
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 		id, err := ids.ToShortID(addr)
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 		cChainBalances = append(cChainBalances, network.AddrAndBalance{
 			Addr:    id,
@@ -180,22 +192,19 @@ func main() {
 		genesisVdrs,
 	)
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		return err
 	}
 
 	// Enable upgrades
 	var genesisConfig genesis.UnparsedConfig
 	err = json.Unmarshal(genesisBytes, &genesisConfig)
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		return fmt.Errorf("failed to unmarshal genesis: %w", err)
 	}
 	var cChainConfig map[string]interface{}
 	err = json.Unmarshal([]byte(genesisConfig.CChainGenesis), &cChainConfig)
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		return fmt.Errorf("failed to unmarshal cchainconfig: %w", err)
 	}
 	blockConfig := cChainConfig["config"].(map[string]interface{})
 	blockConfig["apricotPhase3BlockTimestamp"] = 0
@@ -209,43 +218,44 @@ func main() {
 	cChainConfig["config"] = blockConfig
 	cChainConfigBytes, err := json.Marshal(cChainConfig)
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		return err
 	}
 	genesisConfig.CChainGenesis = string(cChainConfigBytes)
 	genesisBytes, err = json.Marshal(genesisConfig)
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		return err
 	}
 
 	for i, config := range configs {
 		dir := fmt.Sprintf("%s/n%d/.%s", netroot, i, constants.AppName)
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 		err = os.MkdirAll(fmt.Sprintf("%s/configs/chains/C", dir), 0755)
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 		config.GenesisFileContent = genesisBytes
 		configJson, err := json.Marshal(config)
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 		os.WriteFile(fmt.Sprintf("%s/config.json", dir), configJson, 0644)
 		cConfigJson, err := json.Marshal(cConfig)
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
 		err = os.WriteFile(fmt.Sprintf("%s/configs/chains/C/config.json", dir), cConfigJson, 0644)
 		if err != nil {
-			fmt.Println(err)
-			os.Exit(1)
+			return err
 		}
+	}
+
+	return nil
+}
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatalln(err)
 	}
 }
